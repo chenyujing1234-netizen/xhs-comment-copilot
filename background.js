@@ -40,6 +40,9 @@ const DEFAULT_SETTINGS = {
   autoRestartMaxAttempts: 5, // 单个任务最多自动重启次数，0 表示不限次数
   // 账号安全：每个手机号每日出站动作（评论/回复/私信/关注/分享）总数上限，达到即停任务；0 表示不限制
   dailyLimit: 50,
+  // 运行任务时是否把小红书页面显示到前台（激活标签页并聚焦窗口）；
+  // 关闭则后台静默运行、不抢焦点（标签页仍会钉住防睡眠，但建议同时关闭 Edge「睡眠标签页」以免后台卡住）
+  showTabOnRun: true,
   // 运行数据上报服务（看板：https://linkpal.cloud/xhs-report/?key=...）
   // 必须用 HTTPS：Chrome 商店要求用户数据加密传输，明文 HTTP 会被拒（参考违规 Purple Copper）
   reportUrl: 'https://linkpal.cloud/xhs-report',
@@ -84,6 +87,12 @@ let currentRecord = null;
 
 // 待自动重启的任务：{taskId, nextAt}（存储键 pendingTaskRetry 的内存镜像，声明提前避免时序问题）
 let pendingRetry = null;
+
+// 当前任务正在操作的小红书 tab id（后台保活心跳用），以及心跳定时器句柄
+let activeTabId = null;
+let contentKeepaliveTimer = null;
+let lastBgHintLog = 0;    // 后台提示日志节流时间戳
+let lastFrozenHintLog = 0; // 冻结提示日志节流时间戳
 
 // SW 启动兜底：把存储里残留的 running/paused 记录标记为 interrupted
 // （SW 重启时内存必无运行任务，这些记录只可能是被电脑关机/SW 回收打断的）
@@ -338,6 +347,11 @@ async function handleRetryAlarm() {
   const rec = (await getTaskHistory()).find((r) => r.id === pending.taskId);
   if (!rec) return;
   if (rec.status === 'running' || rec.status === 'completed' || rec.status === 'stopped') return;
+  // 上次停止（中断）距今超过 2 小时就不再自动启动（如浏览器长时间关闭后 alarm 补触发）
+  if (rec.endedAt && Date.now() - rec.endedAt >= 2 * 60 * 60 * 1000) {
+    log('info', '自动重启已取消：距上次停止已超过 2 小时，请手动「继续执行」');
+    return;
+  }
   const auth = await getAuth();
   if (!auth || !auth.phone) {
     log('warn', '自动重启已取消：未登录，请登录后手动「继续执行」');
@@ -999,7 +1013,7 @@ async function generateReply(product, info, target) {
 async function generateDM(product, info, target) {
   const sys =
     '你是小红书上一个真实用户，正在给一位看过你视频、留过言的用户发私信。' +
-    '私信要像真人一对一聊天：自然、有针对性，绝对不像群发广告。';
+    '私信要像真人一对一聊天：自然、有针对性，直接推荐你手里的产品，绝对不像群发广告。';
 
   const user =
     '产品名称：' + product.name + '\n' +
@@ -1008,10 +1022,10 @@ async function generateDM(product, info, target) {
     '对方昵称：' + target.name + '\n' +
     '对方在视频下的评论：' + target.content + '\n\n' +
     '请写一条私信，要求：\n' +
-    '1. 20~50 字，口语化，像真人在打字；\n' +
+    '1. 30~70 字，口语化，像真人随手推荐；\n' +
     '2. 结合对方的评论内容说事，让他感觉你确实看过他说的话；\n' +
-    '3. 自然带出产品能帮上忙的点，然后邀请进一步了解；产品描述里明确给出官网域名的，结尾自然带上域名本身（不要带 http:// 或 https://，不要用超链接形式）；没给域名的，就邀请他回复继续聊；\n' +
-    '4. 不要用"亲""您好""打扰了"等客服腔，不要堆感叹号，不要出现"福利""限时""点击"等营销词；\n' +
+    '3. 直接说出产品名称和它是什么、能解决什么问题（从产品描述里提炼一句大白话），不要用"要不要了解下""想了解吗""可以看看""感兴趣吗"这类反问或邀请式结尾；产品描述里有官网域名的，自然地附上域名本身（不带 http:// 或 https://，不写成链接）；\n' +
+    '4. 不要用"亲""您好""打扰了"等客服腔，不要堆感叹号，不要出现"福利""限时""爆款""点击""加微信""优惠"等营销词，像朋友推荐而非推销；\n' +
     '5. 只输出私信正文，不要引号、解释、换行。';
 
   const content = await callLLM(
@@ -1174,13 +1188,64 @@ function searchUrl(keyword) {
 }
 
 async function ensureTab() {
+  const settings = await getSettings();
   const tabs = await chrome.tabs.query({ url: '*://*.xiaohongshu.com/*' });
+  let tab;
   if (tabs.length) {
     // 优先取活动 tab
     const active = tabs.find((t) => t.active);
-    return active || tabs[0];
+    tab = active || tabs[0];
+  } else {
+    tab = await chrome.tabs.create({ url: 'https://www.xiaohongshu.com/explore', active: settings.showTabOnRun !== false });
   }
-  return chrome.tabs.create({ url: 'https://www.xiaohongshu.com/explore', active: true });
+  activeTabId = tab.id;
+  // 关键修复：把任务 tab 钉住（pinned），防止 Edge「睡眠标签页」在最小化/后台时冻结页面 JS。
+  // 页面一旦被睡眠，content.js 的定时器与消息处理全部停摆，任务表现为「卡住」；
+  // 而钉住的标签页不会被浏览器睡眠。任务结束后由 keepalive alarm 自动解除钉住。
+  try { await chrome.tabs.update(tab.id, { pinned: true }); } catch (e) { /* ignore */ }
+  // 是否把页面显示到前台：默认显示（激活标签页 + 聚焦窗口）；关闭则后台静默运行、不抢焦点
+  if (settings.showTabOnRun !== false) {
+    try {
+      await chrome.tabs.update(tab.id, { active: true });
+      if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
+    } catch (e) { /* ignore */ }
+  }
+  if (task.running) startContentKeepalive();
+  return tab;
+}
+
+// ===== 页面后台保活心跳 =====
+// 现象：浏览器最小化或标签页置于后台时，Chromium 会节流甚至冻结页面线程的定时器，
+//       content.js 里的 sleep / waitForEl（setTimeout 轮询）会卡住不回包，导致任务像“暂停”。
+// 对策：service worker 周期性给当前 tab 发一条消息，从外部唤醒页面事件循环，
+//       让被节流的定时器有机会推进；keepalive alarm 兜底，防止 SW 回收后心跳中断。
+// 带超时的 sendMessage：页面被冻结/睡眠时 sendMessage 会一直 pending，不能让它卡死心跳循环。
+function sendMessageTimed(tabId, msg, ms) {
+  return Promise.race([
+    chrome.tabs.sendMessage(tabId, msg).catch(() => null),
+    new Promise((res) => setTimeout(() => res('__timeout__'), ms))
+  ]);
+}
+
+// 返回页面状态：'visible' 前台 / 'hidden' 后台（可正常响应）/ 'frozen' 疑似被冻结或睡眠
+async function pulseContentTab() {
+  if (!task.running || !activeTabId) return null;
+  const r = await sendMessageTimed(activeTabId, { type: 'KEEPALIVE' }, 2500);
+  if (r === '__timeout__') return 'frozen';
+  return (r && r.hidden === true) ? 'hidden' : 'visible';
+}
+function startContentKeepalive() {
+  stopContentKeepalive();
+  const tick = () => {
+    contentKeepaliveTimer = setTimeout(async () => {
+      await pulseContentTab();
+      if (task.running) tick();
+    }, 6000);
+  };
+  tick();
+}
+function stopContentKeepalive() {
+  if (contentKeepaliveTimer) { clearTimeout(contentKeepaliveTimer); contentKeepaliveTimer = null; }
 }
 
 function humanSleep(minSec, maxSec, reason) {
@@ -1205,6 +1270,21 @@ async function recordCommented(noteId, data) {
   // 只保留最近 500 条
   const trimmed = list.slice(-500);
   await storageSet({ commentedNotes: trimmed });
+}
+
+// ===== 已处理的笔记（跨任务去重：上次任务打开处理过的视频，这次直接跳过，避免重复） =====
+async function getProcessedNotes() {
+  return (await storageGet('processedNotes', [])) || [];
+}
+async function isNoteProcessed(noteId) {
+  const list = await getProcessedNotes();
+  return list.some((n) => n.id === noteId);
+}
+async function recordProcessedNote(noteId, data) {
+  const list = await getProcessedNotes();
+  if (list.some((n) => n.id === noteId)) return; // 已存在则不重复写入
+  list.push({ id: noteId, ...data, time: Date.now() });
+  await storageSet({ processedNotes: list.slice(-500) });
 }
 
 // ===== 已回复的评论（去重，避免同一评论重复回复） =====
@@ -1501,6 +1581,11 @@ async function runTask(cfg) {
             log('info', `[视频 ${ni + 1}/${notes.length}] 已评论过，跳过：${note.title || note.id}`);
             continue;
           }
+          // 去重：上次任务已处理过（打开筛选过）的视频，这次直接跳过，避免重复
+          if (settings.skipCommented && (await isNoteProcessed(note.id))) {
+            log('info', `[视频 ${ni + 1}/${notes.length}] 上次已处理过，跳过：${note.title || note.id}`);
+            continue;
+          }
           // 续跑跳过：本关键词在中断前已处理过的笔记
           if (doneIds.indexOf(note.id) >= 0) {
             log('info', `[视频 ${ni + 1}/${notes.length}] 续跑跳过已处理：${note.title || note.id}`);
@@ -1539,6 +1624,15 @@ async function runTask(cfg) {
             continue;
           }
           log('info', `视频标题：${info.title || '(空)'} | 作者：${info.author || '(未知)'}`);
+
+          // 记录本次已处理的视频，供下次任务去重（上次处理过就不再重复打开筛选）
+          await recordProcessedNote(note.id, {
+            title: info.title || '',
+            url: note.url,
+            keyword: kw,
+            product: product.name,
+            phone: cfg.phone || ''
+          });
 
           // 兜底校验：卡片上没取到点赞数的，用详情页点赞数复核，低于下限则跳过不评论
           if ((settings.minLikes || 0) > 0 && note.likes == null && info.likes != null && info.likes < settings.minLikes) {
@@ -1900,9 +1994,34 @@ function buildProductGroups(products, keywords, maxPerProduct) {
 
 // ===== 保活：定时心跳，避免长时间任务中 service worker 被回收 =====
 chrome.alarms.create('keepalive', { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener((alarm) => {
+chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'keepalive') {
-    if (task.running) broadcastState();
+    if (task.running) {
+      broadcastState();
+      // 兜底：每 30s 主动戳一次页面，并确保心跳循环在跑（SW 若曾被回收可借此恢复）
+      const st = await pulseContentTab();
+      startContentKeepalive();
+      const now = Date.now();
+      if (st === 'frozen') {
+        // 页面疑似被睡眠/冻结：这是任务卡住的真凶，提示用户关闭 Edge 睡眠标签页
+        if (!lastFrozenHintLog || now - lastFrozenHintLog > 120000) {
+          lastFrozenHintLog = now;
+          log('warn', '小红书页面疑似被 Edge「睡眠标签页」冻结，任务可能卡住。请到 edge://settings/system 关闭「使用睡眠标签页节省资源」，或在本插件运行期间保持该标签页可见');
+        }
+      } else if (st === 'hidden') {
+        // 页面在后台但能正常响应：低频提示一次（约 2 分钟一条），让用户确认保活在工作
+        if (!lastBgHintLog || now - lastBgHintLog > 120000) {
+          lastBgHintLog = now;
+          log('info', '检测到小红书页面在后台/最小化，保活心跳运行中，任务会继续推进（速度可能略慢于前台）');
+        }
+      }
+    } else if (activeTabId != null) {
+      // 任务已结束：解除任务 tab 的钉住状态，恢复用户标签页布局
+      const id = activeTabId;
+      activeTabId = null;
+      stopContentKeepalive();
+      try { await chrome.tabs.update(id, { pinned: false }); } catch (e) { /* ignore */ }
+    }
   } else if (alarm.name === 'taskRetry') {
     handleRetryAlarm().catch((e) => log('error', '自动重启执行失败：' + e.message));
   }

@@ -9,6 +9,18 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const rnd = (min, max) => min + Math.random() * (max - min);
 
+  // 元素是否“可用”：前台要求有渲染尺寸；后台/最小化时页面不渲染（getBoundingClientRect 尺寸恒为 0），
+  // 只要元素仍在 DOM 中即视为可用，避免后台任务因等不到“可见元素”而卡死。
+  function isUsable(el) {
+    if (!el || !document.body.contains(el)) return false;
+    // 无论前后台，display:none / visibility:hidden 的元素都不可交互
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    if (document.hidden) return true; // 后台/最小化不渲染，尺寸恒为 0，不再按尺寸判断
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
   function q(sel, root) {
     try { return (root || document).querySelector(sel); } catch (e) { return null; }
   }
@@ -518,7 +530,7 @@
     ];
     for (const s of sels) {
       const el = document.querySelector(s);
-      if (el && el.getBoundingClientRect().width > 0) return el;
+      if (el && isUsable(el)) return el;
     }
     return null;
   }
@@ -544,7 +556,7 @@
     const pushEl = (el) => {
       if (!el || seen.has(el)) return;
       const r = el.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0) return;
+      if (!isUsable(el)) return;
       const st = getComputedStyle(el);
       if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return;
       seen.add(el);
@@ -601,8 +613,7 @@
   function overlayItems(el) {
     const items = [];
     el.querySelectorAll('button, [role="button"], a, [class*="item"], [class*="icon"], svg').forEach((n) => {
-      const r = n.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0) return;
+      if (!isUsable(n)) return;
       const text = (n.innerText || '').trim().slice(0, 20);
       const aria = n.getAttribute('aria-label') || n.getAttribute('title') || '';
       const cls = (n.className || '').toString().slice(0, 50);
@@ -619,8 +630,7 @@
     document.querySelectorAll('div, section, ul').forEach((el) => {
       const st = getComputedStyle(el);
       if (st.position !== 'fixed' && st.position !== 'absolute') return;
-      const r = el.getBoundingClientRect();
-      if (r.width < 60 || r.height < 60) return;
+      if (!isUsable(el)) return;
       if (beforeSigs.has(overlaySig(el))) return; // 页面原有，跳过（修复 note-item 假阳性）
       const t = (el.innerText || '').trim();
       out.push({
@@ -741,7 +751,7 @@
       const to = timeout || 4000;
       const tick = () => {
         const el = root.querySelector(selector);
-        if (el && el.getBoundingClientRect().width > 0) return resolve(el);
+        if (el && isUsable(el)) return resolve(el);
         if (Date.now() - start > to) return resolve(null);
         setTimeout(tick, 200);
       };
@@ -882,7 +892,7 @@
       const all = scope.querySelectorAll('button, [role="button"], a');
       for (const b of all) {
         const t = (b.innerText || '').trim();
-        if (/^(发送|分享|确定|发)$/.test(t) && b.getBoundingClientRect().width > 0) { b.click(); sent = true; break; }
+        if (/^(发送|分享|确定|发)$/.test(t) && isUsable(b)) { b.click(); sent = true; break; }
       }
     }
     if (!sent) return fail('未找到发送按钮', { ...diag, probe: dumpClickableTexts(scope) });
@@ -897,6 +907,11 @@
         switch (msg.type) {
           case 'PING':
             return { ok: true, pageType: pageType(), url: location.href };
+          case 'KEEPALIVE':
+            // 后台保活心跳：service worker 周期性调用以唤醒页面事件循环。
+            // 这里推进一轮微任务 + 一个定时器回合，帮助被节流的 sleep/轮询继续执行。
+            await new Promise((r) => setTimeout(r, 0));
+            return { ok: true, hidden: document.hidden, visibilityState: document.visibilityState };
           case 'COLLECT_SEARCH_RESULTS': {
             const count = await scrollToLoad(msg.scrollTimes || 5);
             const max = msg.max || 5;

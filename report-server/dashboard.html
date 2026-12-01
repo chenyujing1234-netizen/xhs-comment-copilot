@@ -89,6 +89,12 @@
   .badge { display: inline-block; padding: 1px 6px; border-radius: 8px; font-size: 10px; margin-right: 3px; white-space: nowrap; }
   .badge.r { background: #dbeafe; color: #1d4ed8; }
   .badge.d { background: #dcfce7; color: #15803d; }
+  /* 分页 */
+  .pager { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .pager button { padding: 4px 12px; border: 1px solid #e5e7eb; border-radius: 6px; font-size: 12px; background: #fff; cursor: pointer; }
+  .pager button:hover:not(:disabled) { border-color: #ff2442; color: #ff2442; }
+  .pager button:disabled { opacity: .4; cursor: not-allowed; }
+  .pager-info { font-size: 12px; color: #8a919f; }
 </style>
 </head>
 <body>
@@ -124,6 +130,27 @@
     { v: 'closed', label: '已关闭' }
   ];
   var leadState = { all: [], shown: [], products: [], product: '', status: '' };
+
+  // ===== 通用分页 =====
+  var PAGE_SIZE = 10;
+  var pageState = {};   // 各列表当前页码 { key: page }
+  var lastData = null;  // 最近一次 dashboard 数据，翻页重绘用
+  function pageOf(list, key) {
+    var total = (list || []).length;
+    var pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    var cur = pageState[key] || 0;
+    if (cur >= pages) cur = pages - 1;
+    pageState[key] = cur;
+    return { slice: (list || []).slice(cur * PAGE_SIZE, cur * PAGE_SIZE + PAGE_SIZE), cur: cur, pages: pages, total: total };
+  }
+  function pagerHtml(key, p) {
+    if (p.pages <= 1) return '';
+    return '<div class="pager">' +
+      '<button type="button" data-pg="' + key + '" data-page="' + (p.cur - 1) + '"' + (p.cur <= 0 ? ' disabled' : '') + '>上一页</button>' +
+      '<span class="pager-info">第 ' + (p.cur + 1) + ' / ' + p.pages + ' 页 · 共 ' + p.total + ' 条</span>' +
+      '<button type="button" data-pg="' + key + '" data-page="' + (p.cur + 1) + '"' + (p.cur >= p.pages - 1 ? ' disabled' : '') + '>下一页</button>' +
+      '</div>';
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
@@ -183,6 +210,7 @@
 
   function render(d) {
     captureBoxSizes(); // 在重绘前记下用户已拖动过的文本框高度
+    lastData = d;
     var s = d.summary;
     var html = '';
 
@@ -211,70 +239,76 @@
       '</div>';
 
     // 最近任务
+    var pRuns = pageOf(d.runs, 'runs');
     html += '<div class="panel"><h2>最近任务</h2><table><tr>' +
       '<th>ID</th><th>手机号</th><th>关键词/产品</th><th>评论</th><th>回复</th><th>私信</th><th>状态</th><th>开始时间</th><th>结束时间</th></tr>' +
-      d.runs.map(function (r) {
+      pRuns.slice.map(function (r) {
         return '<tr><td>' + r.id + '</td><td>' + esc(r.phone) + '</td>' +
           '<td>' + r.keyword_total + ' / ' + r.product_total + '</td>' +
           '<td>' + r.comments_total + '</td><td>' + r.replies_total + '</td><td>' + (r.dms_total || 0) + '</td>' +
           '<td><span class="tag ' + (r.status === 'running' ? 'run">运行中' : 'done">已结束') + '</span></td>' +
           '<td class="muted">' + esc(r.started_at) + '</td><td class="muted">' + esc(r.ended_at || '-') + '</td></tr>';
-      }).join('') + '</table></div>';
+      }).join('') + '</table>' + pagerHtml('runs', pRuns) + '</div>';
 
     // 最近评论
+    var pComments = pageOf(d.comments, 'comments');
     html += '<div class="panel"><h2>最近评论（发布在哪个视频）</h2><table><tr>' +
       '<th>时间</th><th>手机号</th><th>产品 / 关键词</th><th>视频</th><th>评论内容</th><th>状态</th></tr>' +
-      d.comments.map(function (c) {
+      pComments.slice.map(function (c) {
         return '<tr><td class="muted">' + esc(c.time) + '</td><td>' + esc(c.phone) + '</td>' +
           '<td><div>' + esc(c.product) + '</div><div class="muted">' + esc(c.keyword) + '</div></td>' +
           '<td class="ellipsis" title="' + esc(c.title) + '">' + link(c.url, c.title || c.url) + '</td>' +
           '<td>' + txtBox(c.text, 'c') + '</td>' +
           '<td>' + tag(c.ok, c.error) + '</td></tr>';
-      }).join('') + '</table></div>';
+      }).join('') + '</table>' + pagerHtml('comments', pComments) + '</div>';
 
     // 最近回复
+    var pReplies = pageOf(d.replies, 'replies');
     html += '<div class="panel"><h2>最近回复（回复了谁）</h2><table><tr>' +
       '<th>时间</th><th>手机号</th><th>回复对象</th><th>对方评论</th><th>我的回复</th><th>视频</th><th>状态</th></tr>' +
-      d.replies.map(function (r) {
+      pReplies.slice.map(function (r) {
         return '<tr><td class="muted">' + esc(r.time) + '</td><td>' + esc(r.phone) + '</td>' +
           '<td>' + esc(r.name) + '</td>' +
           '<td>' + txtBox(r.target, 'rt') + '</td>' +
           '<td>' + txtBox(r.text, 'rr') + '</td>' +
           '<td class="ellipsis">' + link(r.url, r.title || '链接') + '</td>' +
           '<td>' + tag(r.ok, r.error) + '</td></tr>';
-      }).join('') + '</table></div>';
+      }).join('') + '</table>' + pagerHtml('replies', pReplies) + '</div>';
 
     // 最近私信
+    var pDms = pageOf(d.dms, 'dms');
     html += '<div class="panel"><h2>最近私信（给感兴趣的用户发了一对一私信）</h2><table><tr>' +
       '<th>时间</th><th>手机号</th><th>私信对象</th><th>用户ID</th><th>私信内容</th><th>视频</th><th>状态</th></tr>' +
-      (d.dms || []).map(function (r) {
+      pDms.slice.map(function (r) {
         return '<tr><td class="muted">' + esc(r.time) + '</td><td>' + esc(r.phone) + '</td>' +
           '<td>' + esc(r.name) + '</td>' +
           '<td class="muted ellipsis" title="' + esc(r.user_id) + '">' + esc(r.user_id) + '</td>' +
           '<td>' + txtBox(r.text, 'd') + '</td>' +
           '<td class="ellipsis">' + link(r.url, r.title || '链接') + '</td>' +
           '<td>' + tag(r.ok, r.error) + '</td></tr>';
-      }).join('') + '</table></div>';
+      }).join('') + '</table>' + pagerHtml('dms', pDms) + '</div>';
 
     // 产品库
+    var pProducts = pageOf(d.products, 'products');
     html += '<div class="panel"><h2>产品库（各客户端在推的产品）</h2>' +
-      (d.products.length ? '<table><tr>' +
+      (pProducts.slice.length ? '<table><tr>' +
       '<th>手机号</th><th>产品名称</th><th>产品描述</th><th>启用</th><th>更新时间</th></tr>' +
-      d.products.map(function (p) {
+      pProducts.slice.map(function (p) {
         return '<tr><td>' + esc(p.phone) + '</td>' +
           '<td>' + esc(p.name) + '</td>' +
           '<td>' + txtBox(p.description, 'p') + '</td>' +
           '<td><span class="tag ' + (p.selected ? 'ok">已启用' : 'done">未启用') + '</span></td>' +
           '<td class="muted">' + esc(p.updated_at) + '</td></tr>';
-      }).join('') + '</table>' : '<div class="muted">暂无数据</div>') + '</div>';
+      }).join('') + '</table>' : '<div class="muted">暂无数据</div>') + pagerHtml('products', pProducts) + '</div>';
 
     // 客户端
+    var pDevices = pageOf(d.devices, 'devices');
     html += '<div class="panel"><h2>客户端列表</h2><table><tr>' +
       '<th>手机号</th><th>首次出现</th><th>最近活跃</th><th>今日出站</th><th>登录次数</th></tr>' +
-      d.devices.map(function (v) {
+      pDevices.slice.map(function (v) {
         return '<tr><td>' + esc(v.phone) + '</td><td class="muted">' + esc(v.first_seen) + '</td>' +
           '<td class="muted">' + esc(v.last_seen) + '</td><td>' + (v.today_outbound || 0) + '</td><td>' + v.login_count + '</td></tr>';
-      }).join('') + '</table></div>';
+      }).join('') + '</table>' + pagerHtml('devices', pDevices) + '</div>';
 
     app.innerHTML = html;
     document.getElementById('lastUpdate').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -320,10 +354,10 @@
       '</tr>';
   }
   function leadsTableBodyHtml() {
-    var shown = leadState.shown || [];
+    var p = pageOf(leadState.shown || [], 'leads');
     var head = '<tr><th>手机号</th><th>产品</th><th>用户</th><th>来源笔记 / 关键词</th>' +
       '<th>对方评论</th><th>判定理由</th><th>触达</th><th>跟进状态</th><th>备注</th><th>操作</th></tr>';
-    var rows = shown.length ? shown.map(leadRowHtml).join('') :
+    var rows = p.slice.length ? p.slice.map(leadRowHtml).join('') :
       '<tr><td colspan="10" class="muted" style="text-align:center;padding:24px">暂无潜在客户。在插件「评论获客」流程中识别到感兴趣用户后会自动出现在这里。</td></tr>';
     return head + rows;
   }
@@ -340,6 +374,7 @@
       return '<option value="' + s.v + '"' + (leadState.status === s.v ? ' selected' : '') + '>' + s.label + '</option>';
     }).join('');
     var cnt = (leadState.shown || []).length;
+    var pLeads = pageOf(leadState.shown || [], 'leads');
     return '<div class="panel" id="leadsPanel"><h2>潜在客户（按产品维护跟进）</h2>' +
       '<div class="lead-filter">' +
       '<label>产品 <select data-lead-product>' + prodOpts + '</select></label>' +
@@ -347,17 +382,27 @@
       '<button type="button" data-lead-refresh>刷新</button>' +
       '<span class="cnt">共 ' + cnt + ' 条' + (leadState.product ? ' · ' + esc(leadState.product) : '') + '</span>' +
       '</div>' +
-      '<table>' + leadsTableBodyHtml() + '</table></div>';
+      '<table>' + leadsTableBodyHtml() + '</table>' + pagerHtml('leads', pLeads) + '</div>';
   }
   function rerenderLeadsTable() {
-    // 只替换表格，保留筛选条，减少闪烁
+    // 只替换表格和分页控件，保留筛选条，减少闪烁
     var panel = document.getElementById('leadsPanel');
     if (!panel) return;
+    var p = pageOf(leadState.shown || [], 'leads');
     var oldTable = panel.querySelector('table');
     var wrap = document.createElement('div');
     wrap.innerHTML = '<table>' + leadsTableBodyHtml() + '</table>';
     if (oldTable) panel.replaceChild(wrap.firstChild, oldTable);
     else panel.appendChild(wrap.firstChild);
+    // 更新分页控件
+    var oldPager = panel.querySelector('.pager');
+    var newPagerHtml = pagerHtml('leads', p);
+    if (oldPager) {
+      if (newPagerHtml) oldPager.outerHTML = newPagerHtml;
+      else oldPager.parentNode.removeChild(oldPager);
+    } else if (newPagerHtml) {
+      panel.insertAdjacentHTML('beforeend', newPagerHtml);
+    }
     var cnt = panel.querySelector('.lead-filter .cnt');
     if (cnt) cnt.textContent = '共 ' + (leadState.shown || []).length + ' 条' + (leadState.product ? ' · ' + leadState.product : '');
   }
@@ -431,8 +476,23 @@
       var t = e.target;
       if (t.matches('[data-lead-save]')) { saveLead(t.getAttribute('data-id')); }
       else if (t.matches('[data-lead-refresh]')) { load(); }
+      else if (t.matches('[data-pg]')) {
+        pageState[t.getAttribute('data-pg')] = parseInt(t.getAttribute('data-page'), 10);
+        rerenderLeadsTable();
+      }
     });
   }
+
+  // 分页翻页：点击后更新页码并按缓存数据重绘（每 30s 自动刷新会带最新数据）
+  app.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('[data-pg]') : null;
+    if (!btn || !lastData) return;
+    var key = btn.getAttribute('data-pg');
+    var page = parseInt(btn.getAttribute('data-page'), 10);
+    if (isNaN(page)) return;
+    pageState[key] = page;
+    render(lastData);
+  });
 
   function load() {
     if (!key) {

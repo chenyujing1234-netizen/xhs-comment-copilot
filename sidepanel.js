@@ -469,6 +469,7 @@ function fillSettingsForm() {
   $('autoRestartDelayMin').value = s.autoRestartDelayMin != null ? s.autoRestartDelayMin : 5;
   $('autoRestartMaxAttempts').value = s.autoRestartMaxAttempts != null ? s.autoRestartMaxAttempts : 5;
   $('dailyLimit').value = s.dailyLimit != null ? s.dailyLimit : 50;
+  $('showTabOnRun').checked = s.showTabOnRun !== false;
 
   const modelSel = $('model');
   modelSel.innerHTML = '';
@@ -527,7 +528,8 @@ function collectSettingsForm() {
     autoRestartInterrupted: $('autoRestartInterrupted').checked,
     autoRestartDelayMin: num('autoRestartDelayMin'),
     autoRestartMaxAttempts: num('autoRestartMaxAttempts'),
-    dailyLimit: num('dailyLimit')
+    dailyLimit: num('dailyLimit'),
+    showTabOnRun: $('showTabOnRun').checked
   };
 }
 
@@ -1213,6 +1215,11 @@ function bindEvents() {
     state.settings = collectSettingsForm();
     flash(r.ok ? '每日上限已保存' : ('保存失败：' + r.error), r.ok);
     try { await refreshState(true); } catch (e) {}
+  });
+  $('btnSaveDisplay').addEventListener('click', async () => {
+    const r = await send({ type: 'SAVE_SETTINGS', settings: collectSettingsForm() });
+    state.settings = collectSettingsForm();
+    flash(r.ok ? '显示设置已保存' : ('保存失败：' + r.error), r.ok);
   });
 
   // ===== 推广：视频推广 =====
