@@ -39,7 +39,7 @@ const DEFAULT_SETTINGS = {
   autoRestartDelayMin: 5,
   autoRestartMaxAttempts: 5, // 单个任务最多自动重启次数，0 表示不限次数
   // 账号安全：每个手机号每日出站动作（评论/回复/私信/关注/分享）总数上限，达到即停任务；0 表示不限制
-  dailyLimit: 50,
+  dailyLimit: 20,
   // 运行任务时是否把小红书页面显示到前台（激活标签页并聚焦窗口）；
   // 关闭则后台静默运行、不抢焦点（标签页仍会钉住防睡眠，但建议同时关闭 Edge「睡眠标签页」以免后台卡住）
   showTabOnRun: true,

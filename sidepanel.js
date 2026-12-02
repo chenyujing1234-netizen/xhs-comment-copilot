@@ -218,7 +218,7 @@ function renderDailyUsage() {
   if (!box || !text) return;
   const u = state.dailyUsage || {};
   const limit = Number(u.limit != null ? u.limit
-    : ((state.settings && state.settings.dailyLimit) != null ? state.settings.dailyLimit : 50));
+    : ((state.settings && state.settings.dailyLimit) != null ? state.settings.dailyLimit : 20));
   const used = Number(u.used || 0);
   // 未登录/无数据时不展示
   const show = !!(u.phone || used > 0);
@@ -468,7 +468,7 @@ function fillSettingsForm() {
   $('autoRestartInterrupted').checked = s.autoRestartInterrupted !== false;
   $('autoRestartDelayMin').value = s.autoRestartDelayMin != null ? s.autoRestartDelayMin : 5;
   $('autoRestartMaxAttempts').value = s.autoRestartMaxAttempts != null ? s.autoRestartMaxAttempts : 5;
-  $('dailyLimit').value = s.dailyLimit != null ? s.dailyLimit : 50;
+  $('dailyLimit').value = s.dailyLimit != null ? s.dailyLimit : 20;
   $('showTabOnRun').checked = s.showTabOnRun !== false;
 
   const modelSel = $('model');
